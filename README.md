@@ -2,9 +2,9 @@
 
 An MCP server that lets AI agents do almost everything a person can do by hand in Bitwig Studio: build a song, arrange clips, play with plug-in parameters, and even look at a plug-in's window and use it. It is an independent project and is not affiliated with Bitwig GmbH.
 
-[![Demo: an agent builds a song in Bitwig Studio and operates Serum 2's own window](docs/media/demo.gif)](docs/media/demo.mp4)
+![Demo: an agent builds a song in Bitwig Studio and operates Serum 2's own window](docs/media/demo.gif)
 
-Demo (1 min 17 s): an agent builds a song, then opens Serum 2 and loads a preset through its own window. The picture above is a silent preview. Click it to play the video with narration.
+Demo (1 min 17 s): an agent builds a song, then opens Serum 2 and loads a preset through its own window. The picture above is a silent preview. The [video with English narration](https://github.com/kikeda1102/bitwig-studio-mcp/raw/main/docs/media/demo.mp4) (2.7 MB, mp4) downloads when you open it.
 
 ## What it can do
 
