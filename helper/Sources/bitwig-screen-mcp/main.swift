@@ -3,6 +3,8 @@ import Foundation
 
 // MCP over stdio: one JSON-RPC message per line. Logs go to stderr because stdout carries the protocol.
 
+Disclaim.relaunchIfNeeded()
+
 // ScreenCaptureKit needs the window server connection that NSApplication sets up; .prohibited keeps this helper
 // out of the Dock and the app switcher.
 let application = NSApplication.shared

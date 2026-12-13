@@ -27,6 +27,15 @@ not to the helper file:
 - Screen & System Audio Recording, for `capture_window` and for window titles in `list_windows`.
 - Accessibility, for the tools that click, type, scroll and press keys.
 
+The helper starts a copy of itself that disclaims the starting app's responsibility (a private macOS call), so
+the permissions are judged for the helper file itself: add `bitwig-screen-mcp` to both lists, not your terminal or
+MCP client. If that call is missing, the starting app's permissions apply instead.
+
+macOS ties a permission to the file's code signature. A plain `swift build` result is signed ad hoc, so every
+rebuild loses the permission. To keep it across rebuilds, sign the copy you use with a stable identity, for example
+`codesign --force --sign "<your signing identity>" --identifier io.github.bitwig-studio-mcp.screen-helper <path>`, and add that
+file once.
+
 `list_windows` reports whether both are allowed. After changing a permission, restart the app that runs the helper.
 
 ## Tools
