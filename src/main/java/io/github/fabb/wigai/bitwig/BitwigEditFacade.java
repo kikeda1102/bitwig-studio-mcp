@@ -57,6 +57,7 @@ public class BitwigEditFacade {
     private final ChainCursor secondary;
     private final CursorRemoteControlsPage editPage;
     private final DirectParameterCache directParams;
+    private final java.util.concurrent.locks.ReentrantLock printLock = new java.util.concurrent.locks.ReentrantLock();
     private final Clip editClip;
     private final Map<String, BitwigDevice> bitwigDevices;
     private final long timeoutMs;
@@ -149,6 +150,10 @@ public class BitwigEditFacade {
         transport.tempo().value().markInterested();
         transport.tempo().displayedValue().markInterested();
         transport.getPosition().markInterested();
+        transport.isPlaying().markInterested();
+        transport.isArrangerAutomationWriteEnabled().markInterested();
+        transport.automationWriteMode().markInterested();
+        transport.isClipLauncherOverdubEnabled().markInterested();
         transport.isArrangerLoopEnabled().markInterested();
         transport.isMetronomeEnabled().markInterested();
         transport.isArrangerRecordEnabled().markInterested();
@@ -1508,6 +1513,290 @@ public class BitwigEditFacade {
         m.put("record", transport.isArrangerRecordEnabled().get());
         m.put("overdub", transport.isArrangerOverdubEnabled().get());
         return m;
+    }
+
+    // ========================================
+    // Printing launcher clips into the arranger
+    // ========================================
+
+    private static final long PRINT_TIMEOUT_MS = 115_000;
+    private static final long PRINT_PREPARE_MS = 3_000;
+    private static final long PRINT_POLL_MS = 10;
+    private static final double PRINT_TAIL_BEATS = 0.5;
+    private static final double PRINT_POSITION_TOLERANCE = 0.01;
+    private static final long PRINT_RESTORE_RETRY_MS = 250;
+
+    /** Transport and arming state that a print changes; restored afterwards whatever happens. */
+    private record TransportSnapshot(boolean loop, double position, boolean arrangerOverdub, boolean launcherOverdub,
+                                     double tempo, List<Track> armed) {}
+
+    private boolean pollUntil(BooleanSupplier condition, long limitMs) {
+        long deadline = System.currentTimeMillis() + limitMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (condition.getAsBoolean()) {
+                return true;
+            }
+            sleep(PRINT_POLL_MS);
+        }
+        return condition.getAsBoolean();
+    }
+
+    /**
+     * Records launcher clips into the arranger at exact beats by running the transport at a fast tempo with
+     * arranger recording on. The project's tempo, playhead, loop, overdub and track arming are put back at the
+     * end, also after an error or a timeout. Blocks until done (a few seconds to about two minutes).
+     */
+    public Map<String, Object> printLauncherToArrangement(List<ArrangerPrintPlan.Region> regions, Double restoreTempo)
+            throws BitwigApiException {
+        final String operation = "printLauncherToArrangement";
+        ArrangerPrintPlan plan = ArrangerPrintPlan.of(regions);
+        for (ArrangerPrintPlan.Interval i : plan.intervals()) {
+            if (!trackBank.getItemAt(i.trackIndex()).exists().get()) {
+                throw new BitwigApiException(ErrorCode.TRACK_NOT_FOUND, operation, "No track " + i.trackIndex());
+            }
+            if (!slotAt(trackBank.getItemAt(i.trackIndex()), i.slotIndex(), operation).hasContent().get()) {
+                throw new BitwigApiException(ErrorCode.CLIP_NOT_FOUND, operation,
+                    "Track " + i.trackIndex() + " slot " + i.slotIndex() + " has no clip to record");
+            }
+        }
+        double restore = restoreTempo == null ? transport.tempo().value().getRaw() : restoreTempo;
+        if (restore < ArrangerPrintPlan.MIN_TEMPO_BPM || restore > ArrangerPrintPlan.ACCELERATED_TEMPO_BPM) {
+            throw new BitwigApiException(ErrorCode.INVALID_RANGE, operation,
+                "restore_tempo must be " + ArrangerPrintPlan.MIN_TEMPO_BPM + ".." + ArrangerPrintPlan.ACCELERATED_TEMPO_BPM);
+        }
+        if (!printLock.tryLock()) {
+            throw new BitwigApiException(ErrorCode.OPERATION_FAILED, operation, "Another print is still running");
+        }
+        long began = System.currentTimeMillis();
+        TransportSnapshot saved = snapshotTransport(restore);
+        try {
+            runPrint(plan, saved, operation);
+        } finally {
+            restoreTransport(plan, saved);
+            printLock.unlock();
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("recorded", true);
+        result.put("start_beats", plan.startBeats());
+        result.put("end_beats", plan.endBeats());
+        result.put("duration_ms", System.currentTimeMillis() - began);
+        List<Map<String, Object>> done = new ArrayList<>();
+        for (ArrangerPrintPlan.Interval i : plan.intervals()) {
+            done.add(Map.of("track_index", i.trackIndex(), "slot_index", i.slotIndex(),
+                "start_beats", i.startBeats(), "length_beats", i.lengthBeats()));
+        }
+        result.put("intervals", done);
+        result.put("restored_tempo", transport.tempo().value().getRaw());
+        result.put("restored_position_beats", transport.getPosition().get());
+        result.put("restored_armed_tracks", saved.armed().size());
+        result.put("arranger_record_enabled", transport.isArrangerRecordEnabled().get());
+        return result;
+    }
+
+    private TransportSnapshot snapshotTransport(double restoreTempo) {
+        List<Track> armed = new ArrayList<>();
+        for (int t = 0; t < trackBank.getSizeOfBank(); t++) {
+            Track track = trackBank.getItemAt(t);
+            if (track.exists().get() && track.arm().get()) {
+                armed.add(track);
+            }
+        }
+        return new TransportSnapshot(transport.isArrangerLoopEnabled().get(), transport.getPosition().get(),
+            transport.isArrangerOverdubEnabled().get(), transport.isClipLauncherOverdubEnabled().get(),
+            restoreTempo, armed);
+    }
+
+    private void runPrint(ArrangerPrintPlan plan, TransportSnapshot saved, String operation) throws BitwigApiException {
+        transport.stop();
+        transport.isArrangerRecordEnabled().set(false);
+        transport.isArrangerLoopEnabled().set(false);
+        transport.isArrangerOverdubEnabled().set(false);
+        transport.isClipLauncherOverdubEnabled().set(false);
+        saved.armed().forEach(track -> track.arm().set(false));
+        plan.trackIndexes().forEach(t -> trackBank.getItemAt(t).stop());
+        transport.tempo().value().setRaw(ArrangerPrintPlan.ACCELERATED_TEMPO_BPM);
+        transport.getPosition().set(plan.startBeats());
+        boolean ready = pollUntil(() ->
+            Math.abs(transport.tempo().value().getRaw() - ArrangerPrintPlan.ACCELERATED_TEMPO_BPM) < PRINT_POSITION_TOLERANCE
+                && !transport.isArrangerLoopEnabled().get()
+                && !transport.isArrangerOverdubEnabled().get()
+                && !transport.isClipLauncherOverdubEnabled().get()
+                && saved.armed().stream().noneMatch(t -> t.arm().get())
+                && Math.abs(transport.getPosition().get() - plan.startBeats()) < PRINT_POSITION_TOLERANCE,
+            PRINT_PREPARE_MS);
+        if (!ready) {
+            throw new BitwigApiException(ErrorCode.BITWIG_TIMEOUT, operation,
+                "Bitwig did not confirm the temporary recording tempo, position, loop, overdub and disarmed tracks");
+        }
+        transport.isArrangerRecordEnabled().set(true);
+        int next = fireDueEvents(plan, 0, plan.startBeats());
+        transport.play();
+        if (!pollUntil(() -> transport.isPlaying().get(), PRINT_PREPARE_MS)) {
+            throw new BitwigApiException(ErrorCode.BITWIG_TIMEOUT, operation, "Bitwig did not start the transport");
+        }
+        long deadline = System.currentTimeMillis() + PRINT_TIMEOUT_MS;
+        while (true) {
+            double position = transport.getPosition().get();
+            next = fireDueEvents(plan, next, position);
+            if (position >= plan.endBeats() + PRINT_TAIL_BEATS) {
+                return;
+            }
+            if (!transport.isPlaying().get()) {
+                throw new BitwigApiException(ErrorCode.TRANSPORT_ERROR, operation,
+                    "The transport stopped at beat " + position + " before reaching beat " + plan.endBeats());
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new BitwigApiException(ErrorCode.BITWIG_TIMEOUT, operation,
+                    "Timed out while recording at beat " + position + " of " + plan.endBeats());
+            }
+            sleep(PRINT_POLL_MS);
+        }
+    }
+
+    /** Starts and stops launcher clips whose beat has come (starts a little early, quantized to 1 beat). */
+    private int fireDueEvents(ArrangerPrintPlan plan, int next, double position) {
+        List<ArrangerPrintPlan.Event> events = plan.events();
+        while (next < events.size()) {
+            ArrangerPrintPlan.Event e = events.get(next);
+            boolean atStart = e.beat() == plan.startBeats();
+            double lead = atStart ? 0 : ArrangerPrintPlan.LEAD_BEATS;
+            if (position < e.beat() - lead) {
+                break;
+            }
+            Track track = trackBank.getItemAt(e.trackIndex());
+            if (e.start()) {
+                track.clipLauncherSlotBank().getItemAt(e.slotIndex()).launchWithOptions(atStart ? "none" : "1", "from_start");
+            } else {
+                track.stop();
+            }
+            next++;
+        }
+        return next;
+    }
+
+    private void restoreTransport(ArrangerPrintPlan plan, TransportSnapshot saved) {
+        transport.stop();
+        transport.isArrangerRecordEnabled().set(false);
+        plan.trackIndexes().forEach(t -> {
+            trackBank.getItemAt(t).stop();
+            trackBank.getItemAt(t).returnToArrangement();
+        });
+        transport.isArrangerLoopEnabled().set(saved.loop());
+        transport.isArrangerOverdubEnabled().set(saved.arrangerOverdub());
+        transport.isClipLauncherOverdubEnabled().set(saved.launcherOverdub());
+        saved.armed().forEach(track -> track.arm().set(true));
+        transport.tempo().value().setRaw(saved.tempo());
+        transport.getPosition().set(saved.position());
+        // Bitwig drops a playhead move made while the transport is still stopping, so move it again afterwards.
+        sleep(PRINT_RESTORE_RETRY_MS);
+        transport.getPosition().set(saved.position());
+        sleep(PRINT_RESTORE_RETRY_MS);
+    }
+
+    // ========================================
+    // Recording track automation
+    // ========================================
+
+    /** A target value at a beat; the value is normalized 0-1 and is reached linearly from the previous point. */
+    public record AutomationPoint(double beat, double value) {}
+
+    private static final String AUTOMATION_MODE_LATCH = "latch";
+
+    /**
+     * Writes automation for a track's volume or pan into the arranger by moving the control while the transport
+     * runs at a fast tempo with arranger automation write on. Values between points are interpolated linearly
+     * at about every 10 ms of real time. Restores the transport and the automation write settings afterwards.
+     */
+    public Map<String, Object> recordTrackAutomation(int trackIndex, String parameter, List<AutomationPoint> points,
+                                                     Double restoreTempo) throws BitwigApiException {
+        final String operation = "recordTrackAutomation";
+        Track track = trackBank.getItemAt(trackIndex);
+        Parameter target = switch (parameter == null ? "" : parameter) {
+            case "volume" -> track.volume();
+            case "pan" -> track.pan();
+            default -> throw new BitwigApiException(ErrorCode.INVALID_PARAMETER, operation, "parameter must be volume or pan");
+        };
+        List<AutomationPoint> sorted = points.stream().sorted(java.util.Comparator.comparingDouble(AutomationPoint::beat)).toList();
+        if (sorted.size() < 2 || sorted.get(0).beat() < 0
+                || sorted.get(sorted.size() - 1).beat() - sorted.get(0).beat() > ArrangerPrintPlan.MAX_SPAN_BEATS
+                || sorted.stream().anyMatch(pt -> pt.value() < 0 || pt.value() > 1)) {
+            throw new BitwigApiException(ErrorCode.INVALID_PARAMETER, operation,
+                "Give at least 2 points with beat >= 0, values 0-1 and at most " + ArrangerPrintPlan.MAX_SPAN_BEATS + " beats in total");
+        }
+        double restore = restoreTempo == null ? transport.tempo().value().getRaw() : restoreTempo;
+        if (!printLock.tryLock()) {
+            throw new BitwigApiException(ErrorCode.OPERATION_FAILED, operation, "Another print or recording is still running");
+        }
+        TransportSnapshot saved = snapshotTransport(restore);
+        boolean writeWasOn = transport.isArrangerAutomationWriteEnabled().get();
+        String modeWas = transport.automationWriteMode().get();
+        double start = sorted.get(0).beat();
+        double end = sorted.get(sorted.size() - 1).beat();
+        try {
+            transport.stop();
+            transport.isArrangerRecordEnabled().set(false);
+            transport.isArrangerLoopEnabled().set(false);
+            transport.tempo().value().setRaw(ArrangerPrintPlan.ACCELERATED_TEMPO_BPM);
+            transport.automationWriteMode().set(AUTOMATION_MODE_LATCH);
+            transport.isArrangerAutomationWriteEnabled().set(true);
+            transport.getPosition().set(start);
+            target.set(sorted.get(0).value());
+            boolean ready = pollUntil(() -> Math.abs(transport.getPosition().get() - start) < PRINT_POSITION_TOLERANCE
+                && transport.isArrangerAutomationWriteEnabled().get() && !transport.isArrangerLoopEnabled().get(),
+                PRINT_PREPARE_MS);
+            if (!ready) {
+                throw new BitwigApiException(ErrorCode.BITWIG_TIMEOUT, operation, "Bitwig did not confirm the recording setup (position "
+                    + transport.getPosition().get() + ", automation write " + transport.isArrangerAutomationWriteEnabled().get()
+                    + ", loop " + transport.isArrangerLoopEnabled().get() + ")");
+            }
+            // Touch before playing so that the first beats are written too.
+            target.touch(true);
+            transport.play();
+            if (!pollUntil(() -> transport.isPlaying().get(), PRINT_PREPARE_MS)) {
+                throw new BitwigApiException(ErrorCode.BITWIG_TIMEOUT, operation, "Bitwig did not start the transport");
+            }
+            long deadline = System.currentTimeMillis() + PRINT_TIMEOUT_MS;
+            while (transport.getPosition().get() < end) {
+                if (System.currentTimeMillis() > deadline || !transport.isPlaying().get()) {
+                    throw new BitwigApiException(ErrorCode.TRANSPORT_ERROR, operation, "Recording stopped before beat " + end);
+                }
+                target.set(interpolate(sorted, transport.getPosition().get()));
+                sleep(PRINT_POLL_MS);
+            }
+            target.set(sorted.get(sorted.size() - 1).value());
+            sleep(PRINT_RESTORE_RETRY_MS);
+        } finally {
+            target.touch(false);
+            transport.stop();
+            // Without this the control stays overridden by the manual change and ignores the new automation.
+            target.restoreAutomationControl();
+            transport.isArrangerAutomationWriteEnabled().set(writeWasOn);
+            transport.automationWriteMode().set(modeWas);
+            restoreTransport(ArrangerPrintPlan.ofNothing(), saved);
+            printLock.unlock();
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("recorded", true);
+        result.put("track_index", trackIndex);
+        result.put("parameter", parameter);
+        result.put("start_beats", start);
+        result.put("end_beats", end);
+        result.put("restored_tempo", transport.tempo().value().getRaw());
+        result.put("restored_position_beats", transport.getPosition().get());
+        result.put("automation_write_restored", transport.isArrangerAutomationWriteEnabled().get() == writeWasOn);
+        return result;
+    }
+
+    static double interpolate(List<AutomationPoint> sorted, double beat) {
+        AutomationPoint prev = sorted.get(0);
+        for (AutomationPoint next : sorted) {
+            if (beat <= next.beat()) {
+                double span = next.beat() - prev.beat();
+                return span <= 0 ? next.value() : prev.value() + (next.value() - prev.value()) * ((beat - prev.beat()) / span);
+            }
+            prev = next;
+        }
+        return prev.value();
     }
 
     // ========================================

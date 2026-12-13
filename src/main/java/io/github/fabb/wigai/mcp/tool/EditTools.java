@@ -1,5 +1,6 @@
 package io.github.fabb.wigai.mcp.tool;
 
+import io.github.fabb.wigai.bitwig.ArrangerPrintPlan;
 import io.github.fabb.wigai.bitwig.BitwigContainerFacade;
 import io.github.fabb.wigai.bitwig.BitwigEventStream;
 import io.github.fabb.wigai.bitwig.BitwigEditFacade;
@@ -558,6 +559,66 @@ public class EditTools {
                 return f.writeNotes(a.track(), a.requiredInt("slot_index"), notes, Boolean.TRUE.equals(clear));
             }));
 
+        specs.add(tool("print_launcher_to_arrangement",
+            "Place launcher clips on the arranger timeline at exact beats (the API has no direct way to place "
+                + "arranger clips). It runs the transport at 666 BPM with arranger recording on and starts/stops the "
+                + "given launcher slots, then restores tempo, playhead, loop, overdub and track arming. The project "
+                + "is changed while it runs (up to about 2 minutes; one print covers at most 1024 beats), so do not "
+                + "touch the transport meanwhile. Each track must use one slot per print. Check the result's "
+                + "'arranger_record_enabled' is false and 'restored_tempo' matches the project.",
+            """
+                "regions": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "object", "properties": {
+                    "track_index": {"type": "integer", "minimum": 0},
+                    "track_name": {"type": "string"},
+                    "slot_index": {"type": "integer", "minimum": 0},
+                    "start_beats": {"type": "number", "minimum": 0},
+                    "length_beats": {"type": "integer", "minimum": 1, "maximum": 512}},
+                  "required": ["slot_index", "start_beats", "length_beats"]}},
+                "restore_tempo": {"type": "number", "minimum": 20, "maximum": 666, "description": "Default: the project's current tempo"}""",
+            "\"regions\"", f, log,
+            a -> {
+                List<ArrangerPrintPlan.Region> regions = new ArrayList<>();
+                for (Map<String, Object> m : a.list("regions")) {
+                    Args ra = new Args(m, f, "print_launcher_to_arrangement");
+                    Double start = ra.number("start_beats");
+                    if (start == null) {
+                        throw new IllegalArgumentException("Each region needs 'start_beats'");
+                    }
+                    regions.add(new ArrangerPrintPlan.Region(ra.track(), ra.requiredInt("slot_index"), start,
+                        ra.requiredInt("length_beats")));
+                }
+                return f.printLauncherToArrangement(regions, a.number("restore_tempo"));
+            }));
+
+        specs.add(tool("record_track_automation",
+            "Write volume or pan automation for a track into the arranger (experimental). Runs the transport at "
+                + "666 BPM with automation write on and moves the control through the given points (linear between "
+                + "points), then restores tempo, playhead and automation settings. Values are normalized 0-1; beats "
+                + "are arranger beats. Existing automation in the range is overwritten. Known limit: roughly the first 2 beats "
+                + "after the first point are not captured, so begin with a hold point 2+ beats before the part that matters.",
+            TRACK_PROPS + """
+                ,
+                "parameter": {"type": "string", "enum": ["volume", "pan"]},
+                "points": {"type": "array", "minItems": 2, "items": {"type": "object", "properties": {
+                    "beat": {"type": "number", "minimum": 0},
+                    "value": {"type": "number", "minimum": 0, "maximum": 1}},
+                  "required": ["beat", "value"]}},
+                "restore_tempo": {"type": "number", "minimum": 20, "maximum": 666}""",
+            "\"parameter\", \"points\"", f, log,
+            a -> {
+                List<BitwigEditFacade.AutomationPoint> points = new ArrayList<>();
+                for (Map<String, Object> m : a.list("points")) {
+                    Args pa = new Args(m, f, "record_track_automation");
+                    Double beat = pa.number("beat");
+                    Double value = pa.number("value");
+                    if (beat == null || value == null) {
+                        throw new IllegalArgumentException("Each point needs 'beat' and 'value'");
+                    }
+                    points.add(new BitwigEditFacade.AutomationPoint(beat, value));
+                }
+                return f.recordTrackAutomation(a.track(), a.requiredString("parameter"), points, a.number("restore_tempo"));
+            }));
+
         // ---- transport
         specs.add(tool("set_transport", "Set tempo, play position (beats), arranger loop, metronome, record or overdub.",
             """
@@ -576,7 +637,10 @@ public class EditTools {
             "List Bitwig application actions (menu commands), optionally filtered by a substring of id/name/category.",
             "\"filter\": {\"type\": \"string\"}", null, f, log, a -> f.listActions(a.string("filter"))));
 
-        specs.add(tool("invoke_action", "Run a Bitwig application action by id (see list_actions).",
+        specs.add(tool("invoke_action", "Run a Bitwig application action by id (see list_actions). Actions work on what the user has selected "
+            + "and focused, which the API cannot change for arranger clips or launcher clips, so Copy, Paste and "
+            + "paste_and_push only help with clips the user selected by hand. To place launcher clips in the arranger, "
+            + "use print_launcher_to_arrangement instead.",
             "\"id\": {\"type\": \"string\"}", "\"id\"", f, log, a -> f.invokeAction(a.requiredString("id"))));
 
         specs.add(tool("undo", "Undo the last change in Bitwig.", "", null, f, log, a -> f.undo(false)));
