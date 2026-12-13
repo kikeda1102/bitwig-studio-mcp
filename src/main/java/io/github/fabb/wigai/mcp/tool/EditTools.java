@@ -10,6 +10,9 @@ import io.github.fabb.wigai.bitwig.DeviceCatalog;
 import io.github.fabb.wigai.common.error.BitwigApiException;
 import io.github.fabb.wigai.common.logging.StructuredLogger;
 import io.github.fabb.wigai.mcp.McpErrorHandler;
+import io.github.fabb.wigai.song.DawProjectWriter;
+import io.github.fabb.wigai.song.SongFiles;
+import io.github.fabb.wigai.song.SongSpec;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -66,6 +69,10 @@ public class EditTools {
             this.raw = raw == null ? Map.of() : raw;
             this.facade = facade;
             this.operation = operation;
+        }
+
+        Map<String, Object> raw() {
+            return raw;
         }
 
         Integer integer(String key) {
@@ -617,6 +624,63 @@ public class EditTools {
                     points.add(new BitwigEditFacade.AutomationPoint(beat, value));
                 }
                 return f.recordTrackAutomation(a.track(), a.requiredString("parameter"), points, a.number("restore_tempo"));
+            }));
+
+        specs.add(tool("build_song",
+            "Build a whole song as a .dawproject file and open it in Bitwig as a NEW project (macOS); the project that "
+                + "is open stays untouched, but afterwards these tools control the new project, so check status first. "
+                + "Tracks are empty note tracks (no instruments): add devices afterwards with insert_device or "
+                + "browser_open. Per track: arranger_clips (start_beats, length_beats, notes with start/duration "
+                + "relative to the clip), launcher_clips (slot_index), and automation of volume (linear gain 0-2, "
+                + "1 = 0 dB) and pan (0-1, 0.5 = center) as beat/value points.",
+            """
+                "name": {"type": "string"},
+                "tempo": {"type": "number", "minimum": 20, "maximum": 666},
+                "beats_per_bar": {"type": "integer", "minimum": 1, "maximum": 32},
+                "beat_unit": {"type": "integer", "enum": [1, 2, 4, 8, 16, 32]},
+                "output_path": {"type": "string", "description": "Absolute .dawproject path; default is a new file in the temp folder"},
+                "open": {"type": "boolean", "description": "Open the file in Bitwig (default true)"},
+                "tracks": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"type": "object", "properties": {
+                    "name": {"type": "string"},
+                    "color": {"type": "string", "description": "#rrggbb"},
+                    "volume": {"type": "number", "minimum": 0, "maximum": 2},
+                    "pan": {"type": "number", "minimum": 0, "maximum": 1},
+                    "arranger_clips": {"type": "array", "items": {"type": "object", "properties": {
+                        "name": {"type": "string"},
+                        "start_beats": {"type": "number", "minimum": 0},
+                        "length_beats": {"type": "number", "exclusiveMinimum": 0},
+                        "notes": {"type": "array", "items": {"type": "object", "properties": {
+                            "start": {"type": "number", "minimum": 0},
+                            "pitch": {"type": "integer", "minimum": 0, "maximum": 127},
+                            "duration": {"type": "number", "exclusiveMinimum": 0},
+                            "velocity": {"type": "integer", "minimum": 1, "maximum": 127}},
+                          "required": ["start", "pitch", "duration"]}}},
+                      "required": ["start_beats", "length_beats"]}},
+                    "launcher_clips": {"type": "array", "items": {"type": "object", "properties": {
+                        "name": {"type": "string"},
+                        "slot_index": {"type": "integer", "minimum": 0, "maximum": 127},
+                        "length_beats": {"type": "number", "exclusiveMinimum": 0},
+                        "notes": {"type": "array", "items": {"type": "object"}}},
+                      "required": ["slot_index", "length_beats"]}},
+                    "automation": {"type": "object", "properties": {
+                        "volume": {"type": "array", "items": {"type": "object", "properties": {
+                            "beat": {"type": "number", "minimum": 0}, "value": {"type": "number", "minimum": 0, "maximum": 2}},
+                          "required": ["beat", "value"]}},
+                        "pan": {"type": "array", "items": {"type": "object", "properties": {
+                            "beat": {"type": "number", "minimum": 0}, "value": {"type": "number", "minimum": 0, "maximum": 1}},
+                          "required": ["beat", "value"]}}}}}}}""",
+            "\"tracks\"", f, log,
+            a -> {
+                SongSpec song = SongSpec.fromMap(a.raw());
+                java.nio.file.Path file = SongFiles.target(song.name(), a.string("output_path"));
+                java.nio.file.Files.write(file, DawProjectWriter.write(song));
+                boolean opened = !Boolean.FALSE.equals(a.bool("open")) && SongFiles.openInBitwig(file);
+                Map<String, Object> result = new java.util.LinkedHashMap<>();
+                result.put("file", file.toString());
+                result.put("opened_in_bitwig", opened);
+                result.put("tracks", song.tracks().size());
+                result.put("scenes", song.sceneCount());
+                return result;
             }));
 
         // ---- transport
