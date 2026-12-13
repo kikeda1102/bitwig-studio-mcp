@@ -60,16 +60,18 @@ public enum Input {
     }
 
     public static func typeText(_ text: String, pid: pid_t) throws {
+        let source = CGEventSource(stateID: .hidSystemState)
         for character in text {
             let units = Array(String(character).utf16)
             for keyDown in [true, false] {
-                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: keyDown) else {
+                guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: keyDown) else {
                     throw ScreenError.message("Could not create a keyboard event.")
                 }
+                // Unicode strings, not key codes: key codes go through the user's input method (kana conversion).
                 event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                try post(event, pid: pid)
+                try postKey(event, pid: pid)
+                usleep(stepDelay)
             }
-            usleep(stepDelay)
         }
     }
 
@@ -79,9 +81,15 @@ public enum Input {
                 throw ScreenError.message("Could not create a keyboard event.")
             }
             event.flags = flags
-            try post(event, pid: pid)
+            try postKey(event, pid: pid)
             usleep(stepDelay)
         }
+    }
+
+    /// Keys use the global HID tap like the mouse. Events posted to the plug-in host's process (`postToPid`) are
+    /// ignored by Serum 2's editor, while a raised window receives them through the HID tap.
+    private static func postKey(_ event: CGEvent, pid: pid_t) throws {
+        event.post(tap: .cghidEventTap)
     }
 
     private static func post(_ event: CGEvent?, pid: pid_t) throws {

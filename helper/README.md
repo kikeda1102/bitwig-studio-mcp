@@ -54,6 +54,10 @@ act, capture again to check.
 - Input is posted as global HID events. It moves the real mouse pointer and brings the window to the front
   first (`bring_to_front`, default true), because a plug-in window in the background ignores events sent to its process.
 - The submenus of native macOS menus only open on hover: use `mouse_move`, then capture.
-- Verified against Serum 2 FX in Bitwig: click (tab switch, preset browser), double_click (loads a preset) and
-  drag (Main Vol 54% to 28%) take effect.
-- `type_text` and `press_key` did not change a text field (the preset search) in Serum 2 FX. Use clicks on list rows instead.
+- Verified against Serum 2 FX in Bitwig: click (tab switch, preset browser), double_click (loads a preset),
+  drag (Main Vol 54% to 28%), and `type_text` / `press_key` (click the preset search field, select all and delete,
+  type "Drift Pluck", Return: the list narrows to that preset) take effect.
+- Click inside the text field itself. A click next to it gives no focus and the typed text goes nowhere.
+- `type_text` sends Unicode strings, so it does not go through the input method (no kana conversion).
+  `press_key` sends key codes, so with a Japanese input method active, letters may be converted: use it for
+  keys such as return, delete, escape and shortcuts.
