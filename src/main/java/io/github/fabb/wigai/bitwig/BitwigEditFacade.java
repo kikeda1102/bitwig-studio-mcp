@@ -56,6 +56,7 @@ public class BitwigEditFacade {
     private final ChainCursor primary;
     private final ChainCursor secondary;
     private final CursorRemoteControlsPage editPage;
+    private final DirectParameterCache directParams;
     private final Clip editClip;
     private final Map<String, BitwigDevice> bitwigDevices;
     private final long timeoutMs;
@@ -82,6 +83,7 @@ public class BitwigEditFacade {
         this.editPage = editDevice.createCursorRemoteControlsPage(Constants.REMOTE_CONTROL_COUNT);
         this.editClip = editTrack.createLauncherCursorClip(Constants.CLIP_GRID_WIDTH, Constants.CLIP_GRID_HEIGHT);
         this.primary = new ChainCursor(editDevice);
+        this.directParams = new DirectParameterCache(editDevice);
         this.secondary = new ChainCursor(editTrack.createCursorDevice("WIGAI_EDIT_DEVICE_2", "WigAI edit device 2", 0,
             CursorDeviceFollowMode.FIRST_DEVICE));
 
@@ -913,11 +915,22 @@ public class BitwigEditFacade {
         String oldPreset = device.presetName().get();
         insertInto(device.replaceDeviceInsertionPoint(), bitwigDevice, clapId, vst3Id, vst2Id, presetFile, operation);
         waitFor(() -> !oldName.equals(device.name().get()) || !oldPreset.equals(device.presetName().get()), 4000);
+        boolean presetVerified = presetFile == null
+            || waitFor(() -> presetMatchesFile(device.presetName().get(), presetFile), 4000);
         settle();
+        if (!presetVerified) {
+            // Bitwig answers success for a preset that the plug-in did not take, so a mismatch is a failure.
+            throw new BitwigApiException(ErrorCode.OPERATION_FAILED, operation,
+                "The preset file was not loaded: the device reports preset '" + device.presetName().get()
+                    + "' but '" + presetFile + "' was requested. The file may not fit this device type.");
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("replaced", oldName);
         result.put("device", device.name().get());
         result.put("preset", device.presetName().get());
+        if (presetFile != null) {
+            result.put("preset_verified", true);
+        }
         result.put("devices", chain == null ? deviceSummaries(trackIndex) : summaries(
             selectChain(primary, chain, operation).devices()));
         return result;
@@ -1047,6 +1060,162 @@ public class BitwigEditFacade {
                 "Could not focus device " + deviceIndex + " on track " + trackIndex);
         }
         settle();
+    }
+
+    // ========================================
+    // Direct parameters (every parameter a plug-in exposes, no remote-control assignment needed)
+    // ========================================
+
+    private static final int DIRECT_DEFAULT_LIMIT = 50;
+    private static final int DIRECT_MAX_LIMIT = 500;
+    private static final long DIRECT_SETTLE_MS = 400;
+
+    /** Waits for Bitwig to deliver ids and names of the freshly focused device; the count may legitimately be 0. */
+    private void awaitDirectParameters(long generationBefore) {
+        waitFor(() -> directParams.generation() != generationBefore, timeoutMs);
+        waitFor(directParams::namesComplete, timeoutMs);
+    }
+
+    public Map<String, Object> getDirectParameters(int trackIndex, int deviceIndex, String chain,
+                                                   Integer chainDeviceIndex, String query, Integer offset,
+                                                   Integer limit) throws BitwigApiException {
+        final String operation = "getDirectParameters";
+        int from = offset == null ? 0 : offset;
+        int max = limit == null ? DIRECT_DEFAULT_LIMIT : limit;
+        if (from < 0 || max < 1 || max > DIRECT_MAX_LIMIT) {
+            throw new BitwigApiException(ErrorCode.INVALID_RANGE, operation,
+                "offset must be >= 0 and limit 1.." + DIRECT_MAX_LIMIT);
+        }
+        long before = directParams.generation();
+        focusTarget(trackIndex, deviceIndex, chain, chainDeviceIndex, operation);
+        awaitDirectParameters(before);
+        List<String> matches = directParams.search(query);
+        List<String> pageIds = matches.subList(Math.min(from, matches.size()), Math.min(from + max, matches.size()));
+        directParams.observeDisplays(pageIds);
+        waitFor(() -> directParams.displaysComplete(pageIds), timeoutMs);
+        List<Map<String, Object>> params = new ArrayList<>();
+        for (String id : pageIds) {
+            params.add(directEntry(directParams.entry(id)));
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("track_index", trackIndex);
+        result.put("device_index", deviceIndex);
+        if (chain != null) {
+            result.put("chain", chain);
+            result.put("chain_device_index", chainDeviceIndex);
+        }
+        result.put("device", editDevice.name().get());
+        result.put("total_parameters", directParams.ids().size());
+        result.put("matching", matches.size());
+        result.put("offset", from);
+        result.put("returned", params.size());
+        result.put("parameters", params);
+        return result;
+    }
+
+    private static Map<String, Object> directEntry(DirectParameterCache.Entry e) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", e.id());
+        m.put("name", e.name());
+        m.put("value", e.value());
+        m.put("display", e.display());
+        return m;
+    }
+
+    /** A direct-parameter write: by id, or by exact name (case-insensitive) when the name is unique. */
+    public record DirectAssignment(String id, String name, double value) {}
+
+    public Map<String, Object> setDirectParameters(int trackIndex, int deviceIndex, String chain,
+                                                   Integer chainDeviceIndex, List<DirectAssignment> assignments)
+            throws BitwigApiException {
+        final String operation = "setDirectParameters";
+        long before = directParams.generation();
+        focusTarget(trackIndex, deviceIndex, chain, chainDeviceIndex, operation);
+        awaitDirectParameters(before);
+        List<Map<String, Object>> results = new ArrayList<>();
+        for (DirectAssignment a : assignments) {
+            results.add(writeDirect(a));
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("device", editDevice.name().get());
+        result.put("total_parameters", directParams.ids().size());
+        result.put("results", results);
+        return result;
+    }
+
+    private Map<String, Object> writeDirect(DirectAssignment a) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("request", a.id() != null ? a.id() : a.name());
+        String id = a.id();
+        if (id == null) {
+            List<String> named = directParams.idsNamed(a.name() == null ? "" : a.name());
+            if (named.size() != 1) {
+                return directFailure(r, named.isEmpty() ? "no parameter has this name"
+                    : named.size() + " parameters have this name; use 'id' (see get_direct_parameters)");
+            }
+            id = named.get(0);
+        } else if (!directParams.ids().contains(id)) {
+            return directFailure(r, "the device does not expose this id; list them with get_direct_parameters");
+        }
+        if (a.value() < 0.0 || a.value() > 1.0) {
+            return directFailure(r, "value must be 0.0-1.0");
+        }
+        final String target = id;
+        r.put("id", target);
+        r.put("name", directParams.entry(target).name());
+        directParams.observeDisplays(List.of(target));
+        waitFor(() -> directParams.displaysComplete(List.of(target)), DIRECT_SETTLE_MS);
+        String displayBefore = directParams.entry(target).display();
+        directParams.write(target, a.value());
+        waitFor(() -> DirectParameterCache.within(a.value(), directParams.value(target)), DIRECT_SETTLE_MS);
+        if (DirectParameterCache.looksDoubleNormalized(a.value(), directParams.value(target))) {
+            directParams.writeCompensated(target, a.value());
+            r.put("compensated_double_normalization", true);
+            waitFor(() -> DirectParameterCache.within(a.value(), directParams.value(target)), DIRECT_SETTLE_MS);
+        }
+        // A plug-in's display text only arrives when it is requested again, so ask once more after the write.
+        sleep(DIRECT_SETTLE_MS);
+        directParams.observeDisplays(List.of(target));
+        waitFor(() -> directParams.displaysComplete(List.of(target)), DIRECT_SETTLE_MS);
+        DirectParameterCache.Entry now = directParams.entry(target);
+        String status = directStatus(a.value(), now, displayBefore);
+        r.put("status", status);
+        r.put("requested", a.value());
+        r.put("value", now.value());
+        r.put("display", now.display());
+        if ("ok_display_only".equals(status)) {
+            r.put("message", "The displayed text changed but this plug-in does not report the normalized value back; "
+                + "judge the result by 'display'. Writes are quantized to 128 steps.");
+        } else if ("unconfirmed".equals(status)) {
+            r.put("message", "Bitwig did not report the requested value back; the parameter may snap to steps, "
+                + "ignore remote changes, or already have this value.");
+        }
+        return r;
+    }
+
+    /** ok: normalized readback matches; ok_display_only: only the display text changed; unconfirmed: neither. */
+    static String directStatus(double requested, DirectParameterCache.Entry now, String displayBefore) {
+        if (DirectParameterCache.within(requested, now.value())) {
+            return "ok";
+        }
+        return java.util.Objects.equals(displayBefore, now.display()) ? "unconfirmed" : "ok_display_only";
+    }
+
+    private static Map<String, Object> directFailure(Map<String, Object> r, String message) {
+        r.put("status", "error");
+        r.put("message", message);
+        return r;
+    }
+
+    /** True when a device's preset name is the file's base name (case-insensitive, extension ignored). */
+    static boolean presetMatchesFile(String presetName, String presetFile) {
+        if (presetName == null || presetFile == null) {
+            return false;
+        }
+        String file = presetFile.substring(Math.max(presetFile.lastIndexOf('/'), presetFile.lastIndexOf('\\')) + 1);
+        int dot = file.lastIndexOf('.');
+        String base = dot > 0 ? file.substring(0, dot) : file;
+        return base.equalsIgnoreCase(presetName.trim());
     }
 
     private boolean selectPage(int page) {

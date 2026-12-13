@@ -467,6 +467,49 @@ public class EditTools {
                     a.integer("chain_device_index"), list, !Boolean.FALSE.equals(a.bool("verify")));
             }));
 
+        specs.add(tool("get_direct_parameters",
+            "List every parameter a plug-in exposes to Bitwig (its 'direct parameters'), including those that are not "
+                + "assigned to a remote control. Use this for plug-ins such as Serum 2 whose get_device_parameters shows "
+                + "nothing. total_parameters is the plug-in's full count; it reads 0 while the audio engine is off (set_engine_active) "
+                + "or the plug-in has not finished loading. Filter with 'query' "
+                + "(substring of name or id) and page through with offset/limit; values are normalized 0-1 with "
+                + "Bitwig's displayed text.",
+            DEVICE_PROPS + ",\n" + CHAIN_PROPS + """
+                ,
+                "query": {"type": "string", "description": "Case-insensitive substring of the parameter name or id"},
+                "offset": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Default 50"}""",
+            "\"device_index\"", f, log,
+            a -> f.getDirectParameters(a.track(), a.requiredInt("device_index"), a.string("chain"),
+                a.integer("chain_device_index"), a.string("query"), a.integer("offset"), a.integer("limit"))));
+
+        specs.add(tool("set_direct_parameters",
+            "Set plug-in parameters by direct-parameter id (from get_direct_parameters) or by exact unique name. "
+                + "Values are normalized 0-1. Each result is read back from Bitwig: status 'ok' means the value "
+                + "was confirmed, 'ok_display_only' means only the displayed text changed (some plug-ins never report the "
+                + "normalized value), 'unconfirmed' means nothing changed. Writes are quantized to 128 steps.",
+            DEVICE_PROPS + ",\n" + CHAIN_PROPS + """
+                ,
+                "parameters": {"type": "array", "items": {"type": "object", "properties": {
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "value": {"type": "number", "minimum": 0, "maximum": 1}},
+                  "required": ["value"]}}""",
+            "\"device_index\", \"parameters\"", f, log,
+            a -> {
+                List<BitwigEditFacade.DirectAssignment> list = new ArrayList<>();
+                for (Map<String, Object> p : a.list("parameters")) {
+                    Args pa = new Args(p, f, "set_direct_parameters");
+                    Double v = pa.number("value");
+                    if (v == null || (pa.string("id") == null && pa.string("name") == null)) {
+                        throw new IllegalArgumentException("Each parameter needs a 'value' and an 'id' or 'name'");
+                    }
+                    list.add(new BitwigEditFacade.DirectAssignment(pa.string("id"), pa.string("name"), v));
+                }
+                return f.setDirectParameters(a.track(), a.requiredInt("device_index"), a.string("chain"),
+                    a.integer("chain_device_index"), list);
+            }));
+
         // ---- clips and files
         specs.add(tool("insert_file",
             "Import an audio or MIDI file. With slot_index it goes into that clip-launcher slot of the track; "
