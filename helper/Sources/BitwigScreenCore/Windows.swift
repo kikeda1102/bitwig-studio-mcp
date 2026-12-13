@@ -19,7 +19,11 @@ public struct WindowInfo: Equatable {
 }
 
 public enum Windows {
-    /// Normal windows of all apps (layer 0), optionally only those whose app or title contains `filter`.
+    /// Normal windows are layer 0; a plug-in editor floats a little higher while its app is active. Menu bar and
+    /// status items sit far above this.
+    static let maxLayer = 8
+
+    /// Normal and floating windows of all apps, optionally only those whose app or title contains `filter`.
     /// Titles are empty until the screen-recording permission is granted.
     public static func list(matching filter: String? = nil) -> [WindowInfo] {
         let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
@@ -28,7 +32,7 @@ public enum Windows {
         return raw.compactMap { entry -> WindowInfo? in
             guard let id = entry[kCGWindowNumber as String] as? Int,
                   let pid = entry[kCGWindowOwnerPID as String] as? Int,
-                  let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
+                  let layer = entry[kCGWindowLayer as String] as? Int, layer <= maxLayer,
                   let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: boundsDict),
                   frame.width > 1, frame.height > 1

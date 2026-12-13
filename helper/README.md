@@ -51,8 +51,9 @@ act, capture again to check.
 
 ## Limits
 
-- Events are posted to the window's app without bringing it to the front. Some controls may still need the app
-  in front; the helper does not change which window is in front.
+- Input is posted as global HID events. It moves the real mouse pointer and brings the window to the front
+  first (`bring_to_front`, default true), because a plug-in window in the background ignores events sent to its process.
 - The submenus of native macOS menus only open on hover: use `mouse_move`, then capture.
-- Clicking, typing and key presses have only been compiled and unit-tested for their coordinate and key mapping;
-  they have not been run against a plug-in window yet (that needs the Accessibility permission).
+- Verified against Serum 2 FX in Bitwig: click (tab switch, preset browser), double_click (loads a preset) and
+  drag (Main Vol 54% to 28%) take effect.
+- `type_text` and `press_key` did not change a text field (the preset search) in Serum 2 FX. Use clicks on list rows instead.

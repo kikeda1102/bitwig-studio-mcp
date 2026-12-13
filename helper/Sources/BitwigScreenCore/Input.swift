@@ -86,6 +86,6 @@ public enum Input {
 
     private static func post(_ event: CGEvent?, pid: pid_t) throws {
         guard let event else { throw ScreenError.message("Could not create the event.") }
-        event.postToPid(pid)
+        event.post(tap: .cghidEventTap)
     }
 }

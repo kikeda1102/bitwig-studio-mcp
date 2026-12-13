@@ -28,10 +28,10 @@ final class Tools {
         tool("scroll", "Scroll at image pixel (x, y). dy > 0 scrolls up, dx > 0 scrolls left (pixels).",
              properties: pointProperties(["dx": number, "dy": number]), required: ["window_id", "x", "y"]),
         tool("type_text", "Type text into the window's focused field (click the field first).",
-             properties: ["window_id": integer, "text": ["type": "string"]], required: ["window_id", "text"]),
+             properties: ["window_id": integer, "text": ["type": "string"], "bring_to_front": bringToFront], required: ["window_id", "text"]),
         tool("press_key",
              "Press one key, e.g. return, escape, tab, delete, space, arrows, f1-f12, a-z, 0-9. modifiers: command, shift, option, control.",
-             properties: ["window_id": integer, "key": ["type": "string"],
+             properties: ["window_id": integer, "key": ["type": "string"], "bring_to_front": bringToFront,
                           "modifiers": ["type": "array", "items": ["type": "string", "enum": ["command", "shift", "option", "control"]]]],
              required: ["window_id", "key"]),
     ]
@@ -39,8 +39,12 @@ final class Tools {
     private static let integer: [String: Any] = ["type": "integer"]
     private static let number: [String: Any] = ["type": "number"]
 
+    private static let bringToFront: [String: Any] = [
+        "type": "boolean", "description": "Bring the window to the front before acting (default true); plug-in editors ignore input in the background.",
+    ]
+
     private static func pointProperties(_ extra: [String: Any] = [:]) -> [String: Any] {
-        var properties: [String: Any] = ["window_id": integer, "x": number, "y": number]
+        var properties: [String: Any] = ["window_id": integer, "x": number, "y": number, "bring_to_front": bringToFront]
         properties.merge(extra) { _, new in new }
         return properties
     }
@@ -128,7 +132,9 @@ final class Tools {
     private func typeText(_ args: [String: Any]) throws -> String {
         try Input.requireAccessibility()
         guard let text = args["text"] as? String else { throw ScreenError.message("text is required.") }
-        try Input.typeText(text, pid: try existing(args).pid)
+        let window = try existing(args)
+        raise(window, args)
+        try Input.typeText(text, pid: window.pid)
         return "Typed \(text.count) characters."
     }
 
@@ -140,7 +146,9 @@ final class Tools {
         guard let flags = Keys.flags(for: args["modifiers"] as? [String] ?? []) else {
             throw ScreenError.message("modifiers can be command, shift, option and control.")
         }
-        try Input.press(key: code, flags: flags, pid: try existing(args).pid)
+        let window = try existing(args)
+        raise(window, args)
+        try Input.press(key: code, flags: flags, pid: window.pid)
         return "Pressed \(name)."
     }
 
@@ -152,10 +160,13 @@ final class Tools {
     }
 
     private func existing(_ args: [String: Any]) throws -> WindowInfo {
-        guard let window = Windows.find(id: try windowID(args)) else {
-            throw ScreenError.message("No window with this window_id. Call list_windows again.")
+        let id = try windowID(args)
+        // A window can drop out of the list for a moment while its app is being brought to the front.
+        for _ in 0..<10 {
+            if let window = Windows.find(id: id) { return window }
+            usleep(100_000)
         }
-        return window
+        throw ScreenError.message("No window with this window_id. Call list_windows again.")
     }
 
     private func point(_ window: WindowInfo, _ x: Double, _ y: Double) -> CGPoint {
@@ -166,7 +177,14 @@ final class Tools {
     private func target(_ args: [String: Any]) throws -> (WindowInfo, CGPoint) {
         let window = try existing(args)
         guard let x = args["x"] as? Double, let y = args["y"] as? Double else { throw ScreenError.message("x and y are required.") }
+        raise(window, args)
         return (window, point(window, x, y))
+    }
+
+    /// Input only reaches plug-in editors while their app is in front, so the window is raised first unless
+    /// the caller passes bring_to_front: false.
+    private func raise(_ window: WindowInfo, _ args: [String: Any]) {
+        if args["bring_to_front"] as? Bool != false { Focus.bringToFront(window) }
     }
 
     private func text(_ string: String) -> [String: Any] {
