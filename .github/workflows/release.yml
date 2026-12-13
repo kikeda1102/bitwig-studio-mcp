@@ -1,25 +1,22 @@
 name: Release Extension
 
+# 公開 Release は作らず、下書き（draft）だけを作る。公開は承認を取ってから、GitHub の画面で手動で行うため。
 on:
-  # main への push では公開 Release を作らない。公開は承認を取ってから手動で行うため。
-  workflow_dispatch:  # Manual triggering
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.1.0 (a draft is created; the tag is made when the draft is published)"
+        required: true
 
 permissions:
   contents: write
-  issues: write
-  pull-requests: write
-  actions: write
-  packages: write
 
 jobs:
-  release:
+  draft:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0  # Fetch full history for Nyx
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -33,16 +30,13 @@ jobs:
       - name: Run tests
         run: ./gradlew test
 
-      - name: Configure Git
-        run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git remote set-url origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
-
-      - name: Build extension with updated version
+      - name: Build extension
         run: ./gradlew bwextension
 
-      - name: Nyx publish release with assets
-        run: ./gradlew nyxPublish
+      - name: Create draft release
+        run: |
+          gh release create "${{ inputs.tag }}" build/extensions/WigAI.bwextension \
+            --draft --target "${{ github.sha }}" \
+            --title "${{ inputs.tag }}" --notes-file .github/release-notes.md
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

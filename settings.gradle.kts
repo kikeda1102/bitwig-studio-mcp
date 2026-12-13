@@ -13,8 +13,8 @@ configure<com.mooltiverse.oss.nyx.gradle.NyxExtension> {
             type.set("GITHUB")
             options.set(mapOf(
                 "AUTHENTICATION_TOKEN" to "{{#environmentVariable}}GITHUB_TOKEN{{/environmentVariable}}",
-                "REPOSITORY_OWNER" to "glassdimly",
-                "REPOSITORY_NAME" to "wigai-full",
+                "REPOSITORY_OWNER" to "kikeda1102",
+                "REPOSITORY_NAME" to "bitwig-studio-mcp",
             ))
         }
     }
