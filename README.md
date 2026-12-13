@@ -2,7 +2,9 @@
 
 An MCP server that lets AI agents do almost everything a person can do by hand in Bitwig Studio: build a song, arrange clips, play with plug-in parameters, and even look at a plug-in's window and use it. It is an independent project and is not affiliated with Bitwig GmbH.
 
-<!-- DEMO -->
+<video src="https://github.com/kikeda1102/bitwig-studio-mcp/raw/main/docs/media/demo.mp4" controls muted width="720"></video>
+
+Demo (1 min 17 s, with narration): an agent builds a song, then opens Serum 2 and loads a preset through its own window. If the player above does not show, open [docs/media/demo.mp4](docs/media/demo.mp4).
 
 ## What it can do
 
@@ -28,15 +30,13 @@ The extension keeps the extension ID, name and port of [WigAI](https://github.co
 
 ## The window helper (macOS, optional)
 
-Everything except window operation works without it. The helper is a small Swift program with no dependencies. It is not in the release download, because macOS only runs a downloaded program smoothly when it is signed and notarized. Build it yourself (needs the Xcode command line tools):
+Everything except window operation works without it. The helper is a small Swift program with no dependencies. The download is signed with a Developer ID certificate and notarized by Apple, so macOS runs it without a warning.
 
-```bash
-cd helper && swift build -c release      # -> helper/.build/release/bitwig-screen-mcp
-```
+1. Download `bitwig-screen-mcp-macos.zip` from the [latest release](https://github.com/kikeda1102/bitwig-studio-mcp/releases) and unzip it. It runs on Apple Silicon and Intel Macs. Put `bitwig-screen-mcp` somewhere permanent, for example `~/.local/bin/`.
+2. Add it to your MCP client as a second server, for example `claude mcp add bitwig-screen -- /absolute/path/to/bitwig-screen-mcp`.
+3. Give it two permissions in System Settings > Privacy & Security: Screen & System Audio Recording (to capture windows), and Accessibility (to click and type). Add the `bitwig-screen-mcp` file itself to both lists, not your terminal or your MCP client; the helper starts a copy of itself so that macOS judges the permissions for the file. Releases are signed with the same identity, so macOS should keep the permission when you replace the file with a newer release.
 
-Add it to your MCP client as a second server, for example `claude mcp add bitwig-screen -- /absolute/path/to/bitwig-screen-mcp`.
-
-Give it two permissions in System Settings > Privacy & Security: Screen & System Audio Recording (to capture windows), and Accessibility (to click and type). Add the `bitwig-screen-mcp` file itself to both lists, not your terminal or your MCP client; the helper starts a copy of itself so that macOS judges the permissions for the file. A plain build is signed ad hoc, so macOS forgets the permission after every rebuild. Sign your copy with a stable identity (`codesign --force --sign "<identity>" --identifier io.github.bitwig-studio-mcp.screen-helper <file>`) to keep it. Details and the tool list are in [helper/README.md](helper/README.md).
+To build it yourself instead (needs the Xcode command line tools), run `cd helper && swift build -c release`. A plain build is signed ad hoc, so macOS forgets the permission after every rebuild. Sign your copy with a stable identity to keep it (`codesign --force --sign "<identity>" --identifier io.github.bitwig-studio-mcp.screen-helper <file>`). Details and the tool list are in [helper/README.md](helper/README.md).
 
 Please know before you use it:
 
