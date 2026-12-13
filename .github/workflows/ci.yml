@@ -35,3 +35,18 @@ jobs:
           name: WigAI.bwextension-pr-${{ github.event.number || github.sha }}
           path: build/extensions/WigAI.bwextension
           retention-days: 7
+
+  helper:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: helper
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build screen helper
+        run: swift build
+
+      - name: Test screen helper
+        run: swift test

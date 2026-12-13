@@ -35,6 +35,10 @@ shows them.
 - `replace_device` swaps a device for another device or a preset, in place.
 - Drum Machines: `list_drum_pads`, `set_drum_pad`, `insert_into_drum_pad` (a sample file becomes a Sampler).
   Layer devices: `list_layers`, `set_layer`, and chain `layer:N` on the device tools.
+- `get_direct_parameters` / `set_direct_parameters` reach every parameter a plug-in exposes (hundreds for Serum 2
+  or Groove Agent SE), not only the remote-control pages. They read 0 parameters while the audio engine is off
+  (`set_engine_active`). Writes are quantized to 128 steps; check `display` in the answer, because some plug-ins
+  never report the normalized value back (`status: ok_display_only`).
 - `set_device_parameters` sets any control by name or page and index; `play_notes` auditions a sound without
   writing a clip. `get_device_parameters` shows `modulated_value` for controls a modulator is moving.
 
@@ -42,9 +46,24 @@ shows them.
 
 - Launcher clips: `create_clip`, `write_notes`, `read_notes`, `edit_notes` (velocity, expressions, chance,
   occurrence, recurrence, repeats), `transform_clip`, `set_clip`, `copy_clip`, `move_clip`, `duplicate_clip`.
-- Arranger clips: the API cannot place or select them. When the user selects one, `arranger: true` on the
-  clip tools and `write_arranger_notes` work on it.
+- Arranger clips: the API cannot select them. When the user selects one, `arranger: true` on the
+  clip tools and `write_arranger_notes` work on it. To place launcher clips on the timeline use
+  `print_launcher_to_arrangement` (runs the transport at 666 BPM with recording on, then restores tempo,
+  playhead, loop and arming; the project is busy for the seconds it takes). `record_track_automation` writes
+  volume or pan automation the same way (experimental; the first ~2 beats are not captured).
+- A whole song at once: `build_song` writes a `.dawproject` (note tracks, arranger and launcher clips, volume and
+  pan automation) and opens it in Bitwig as a new project (macOS). The tools then control that new project, so
+  call `status` afterwards, and check `project_state.modified` before opening anything over an unsaved song.
 - Scenes: `create_scene`, `set_scene`, `duplicate_scene`, `copy_scene`, `move_scene`, `delete_scene`.
+
+## Plug-in windows (needs the screen helper)
+
+`set_device_window_open` opens a plug-in's editor. The separate `helper/` program (an MCP server of its own, see
+[helper/README.md](../helper/README.md)) looks at that window and operates it: `list_windows` (filter
+`Plug-in Host`), `capture_window`, `click`, `double_click`, `mouse_move`, `drag`, `scroll`, `type_text`,
+`press_key`. Prefer `get_direct_parameters` and Bitwig's own browser when they can do the job; use the window for
+what they cannot (the plug-in's own preset browser, wavetable or modulation editing). Capture again after every
+action to check what happened. Closing an unsaved project and file dialogs can only be answered this way too.
 
 ## Follow what the user does
 
@@ -65,7 +84,7 @@ shows them.
 
 ## Not possible through Bitwig's API
 
-Routing (track inputs/outputs, Audio Receiver sources, sidechains), placing clips on the arranger timeline,
-moving or copying tracks, adding modulators or automation points, adding or deleting layers, emptying a drum
+Routing (track inputs/outputs, Audio Receiver sources, sidechains), selecting arranger clips,
+moving or copying tracks, adding modulators or editing single automation points, adding or deleting layers, emptying a drum
 pad, capturing playing clips into a scene, and opening projects from disk. Ask the user to do these by hand.
 See [ROADMAP.md](../ROADMAP.md) for details.
