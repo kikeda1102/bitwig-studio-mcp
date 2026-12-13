@@ -1,3 +1,23 @@
+# bitwig-studio-mcp
+
+An MCP server that lets AI agents do almost everything a person can do by hand in Bitwig Studio. It is an independent project and is not affiliated with Bitwig GmbH.
+
+> **Status: early work in progress.** Right now this repository is a fork of [glassdimly/wigai-full](https://github.com/glassdimly/wigai-full) with no functional changes. The goals and the implementation plan are in [docs/plan.md](docs/plan.md).
+
+## Origin and credits
+
+- This project is a fork of [glassdimly/wigai-full](https://github.com/glassdimly/wigai-full), which is itself a fork of [fabb/WigAI](https://github.com/fabb/WigAI) by Fabian Ehrentraud (MIT). Most of the code here was written by them and by the contributors credited in those repositories.
+- The extension keeps the same extension ID, name and MCP port as WigAI, so Bitwig treats it as the same controller. Do not install it next to WigAI or wigai-full.
+- Planned additions (direct plugin parameters, placing clips in the arranger, plugin window control) are described in [docs/plan.md](docs/plan.md). Parts of the approach come from [remymazmanian/bitwig-control-deck](https://github.com/remymazmanian/bitwig-control-deck) (MIT); copied code will carry its notice.
+
+## License
+
+MIT. See [LICENSE](LICENSE): the original copyright notice of Fabian Ehrentraud is kept, and the changes made in this repository are copyright kikeda1102.
+
+---
+
+The text below is the README inherited from wigai-full. It describes the current behavior of the code.
+
 # wigai-full: WigAI with full project editing
 
 > **This is a fork of [fabb/WigAI](https://github.com/fabb/WigAI).** We would much rather have these features in WigAI itself and delete this fork. They have been offered upstream:
