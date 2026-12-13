@@ -1,8 +1,7 @@
 name: Release Extension
 
 on:
-  push:
-    branches: [main]  # Automatic releases on main branch
+  # main への push では公開 Release を作らない。公開は承認を取ってから手動で行うため。
   workflow_dispatch:  # Manual triggering
 
 permissions:
